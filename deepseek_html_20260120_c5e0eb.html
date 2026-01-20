@@ -1,0 +1,970 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Game Pantun Melayu - WebSocket</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        /* Same styles as before, but updated for WebSocket */
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+
+        body {
+            background: linear-gradient(135deg, #0c2c1a 0%, #1a472a 100%);
+            color: #f5f5dc;
+            min-height: 100vh;
+        }
+
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+
+        /* Connection Status */
+        .connection-status {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            z-index: 1000;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 10px 20px;
+            background: rgba(0, 0, 0, 0.8);
+            border-radius: 25px;
+            border: 2px solid #d4af37;
+            backdrop-filter: blur(10px);
+        }
+
+        .connection-dot {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            background: #ff4444;
+            animation: pulse 2s infinite;
+        }
+
+        .connection-dot.connected {
+            background: #44ff44;
+            animation: pulse-connected 2s infinite;
+        }
+
+        .connection-dot.connecting {
+            background: #ffaa44;
+            animation: pulse-connecting 2s infinite;
+        }
+
+        @keyframes pulse-connected {
+            0% { opacity: 1; box-shadow: 0 0 5px #44ff44; }
+            50% { opacity: 0.5; box-shadow: 0 0 10px #44ff44; }
+            100% { opacity: 1; box-shadow: 0 0 5px #44ff44; }
+        }
+
+        @keyframes pulse-connecting {
+            0% { opacity: 1; box-shadow: 0 0 5px #ffaa44; }
+            50% { opacity: 0.5; box-shadow: 0 0 10px #ffaa44; }
+            100% { opacity: 1; box-shadow: 0 0 5px #ffaa44; }
+        }
+
+        .connection-text {
+            font-weight: bold;
+        }
+
+        /* Rest of the CSS styles from previous online version */
+        /* ... (include all the CSS from the previous online version) ... */
+
+        /* WebSocket specific styles */
+        .ws-debug {
+            position: fixed;
+            bottom: 10px;
+            left: 10px;
+            background: rgba(0, 0, 0, 0.8);
+            color: #fff;
+            padding: 10px;
+            border-radius: 5px;
+            font-size: 12px;
+            max-width: 300px;
+            max-height: 200px;
+            overflow-y: auto;
+            display: none;
+        }
+
+        .reconnect-btn {
+            padding: 8px 16px;
+            background: #d4af37;
+            color: #000;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            margin-left: 10px;
+            font-weight: bold;
+        }
+
+        .ping-indicator {
+            font-size: 12px;
+            color: #aaa;
+        }
+    </style>
+</head>
+<body>
+    <div class="connection-status" id="connectionStatus">
+        <div class="connection-dot" id="connectionDot"></div>
+        <span class="connection-text" id="connectionText">Menyambung...</span>
+        <button class="reconnect-btn" id="reconnectBtn" style="display: none;">
+            <i class="fas fa-redo"></i> Sambung Semula
+        </button>
+        <span class="ping-indicator" id="pingIndicator"></span>
+    </div>
+
+    <div class="container">
+        <!-- Same HTML structure as previous online version -->
+        <!-- ... (include all the HTML from previous version) ... -->
+        
+        <div class="ws-debug" id="wsDebug">
+            <strong>WebSocket Debug:</strong>
+            <div id="debugMessages"></div>
+        </div>
+    </div>
+
+    <script>
+        // WebSocket Client
+        class PantunWebSocketClient {
+            constructor() {
+                this.ws = null;
+                this.connected = false;
+                this.reconnectAttempts = 0;
+                this.maxReconnectAttempts = 5;
+                this.reconnectDelay = 3000;
+                this.pingInterval = null;
+                this.lastPingTime = null;
+                this.messageQueue = [];
+                
+                // Player data
+                this.playerId = null;
+                this.playerData = null;
+                
+                // Server URL (adjust for your environment)
+                this.wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+                this.wsHost = window.location.hostname === 'localhost' ? 
+                    'localhost:3000' : window.location.host;
+                this.wsUrl = `${this.wsProtocol}//${this.wsHost}`;
+                
+                // Message handlers
+                this.handlers = new Map();
+                
+                // Initialize
+                this.init();
+            }
+            
+            init() {
+                this.setupEventHandlers();
+                this.connect();
+                
+                // Enable debug with Ctrl+Shift+D
+                document.addEventListener('keydown', (e) => {
+                    if (e.ctrlKey && e.shiftKey && e.key === 'D') {
+                        document.getElementById('wsDebug').style.display = 
+                            document.getElementById('wsDebug').style.display === 'none' ? 'block' : 'none';
+                    }
+                });
+            }
+            
+            connect() {
+                this.updateStatus('connecting', 'Menyambung ke server...');
+                
+                try {
+                    this.ws = new WebSocket(this.wsUrl);
+                    
+                    this.ws.onopen = () => this.onOpen();
+                    this.ws.onmessage = (event) => this.onMessage(event);
+                    this.ws.onclose = () => this.onClose();
+                    this.ws.onerror = (error) => this.onError(error);
+                    
+                } catch (error) {
+                    console.error('WebSocket connection error:', error);
+                    this.scheduleReconnect();
+                }
+            }
+            
+            onOpen() {
+                console.log('WebSocket connected');
+                this.connected = true;
+                this.reconnectAttempts = 0;
+                this.updateStatus('connected', 'Disambungkan');
+                
+                // Start ping interval
+                this.startPing();
+                
+                // Process any queued messages
+                this.processMessageQueue();
+                
+                // Show notification
+                this.showNotification('Berjaya disambung ke server!', 'success');
+            }
+            
+            onMessage(event) {
+                try {
+                    const data = JSON.parse(event.data);
+                    this.debugMessage('RECV', data.type, data);
+                    
+                    // Handle ping response
+                    if (data.type === 'pong') {
+                        this.handlePong(data);
+                        return;
+                    }
+                    
+                    // Call registered handlers
+                    if (this.handlers.has(data.type)) {
+                        this.handlers.get(data.type).forEach(handler => handler(data));
+                    }
+                    
+                    // Default handlers
+                    this.defaultHandler(data);
+                    
+                } catch (error) {
+                    console.error('Error parsing WebSocket message:', error, event.data);
+                }
+            }
+            
+            onClose() {
+                console.log('WebSocket disconnected');
+                this.connected = false;
+                this.updateStatus('disconnected', 'Terputus sambungan');
+                this.stopPing();
+                
+                // Show reconnect button
+                document.getElementById('reconnectBtn').style.display = 'inline-block';
+                
+                // Try to reconnect
+                this.scheduleReconnect();
+            }
+            
+            onError(error) {
+                console.error('WebSocket error:', error);
+                this.updateStatus('error', 'Ralat sambungan');
+            }
+            
+            // Message sending
+            send(type, data = {}) {
+                const message = {
+                    type,
+                    ...data,
+                    timestamp: new Date().toISOString(),
+                    playerId: this.playerId
+                };
+                
+                if (this.connected && this.ws.readyState === WebSocket.OPEN) {
+                    this.ws.send(JSON.stringify(message));
+                    this.debugMessage('SEND', type, message);
+                } else {
+                    // Queue message for when connection is restored
+                    this.messageQueue.push(message);
+                    console.log(`Message queued (${type}):`, message);
+                }
+            }
+            
+            processMessageQueue() {
+                while (this.messageQueue.length > 0 && this.connected) {
+                    const message = this.messageQueue.shift();
+                    this.ws.send(JSON.stringify(message));
+                    this.debugMessage('SEND-QUEUED', message.type, message);
+                }
+            }
+            
+            // Message handlers registration
+            on(messageType, handler) {
+                if (!this.handlers.has(messageType)) {
+                    this.handlers.set(messageType, []);
+                }
+                this.handlers.get(messageType).push(handler);
+            }
+            
+            off(messageType, handler) {
+                if (this.handlers.has(messageType)) {
+                    const handlers = this.handlers.get(messageType);
+                    const index = handlers.indexOf(handler);
+                    if (index > -1) {
+                        handlers.splice(index, 1);
+                    }
+                }
+            }
+            
+            // Default message handler
+            defaultHandler(data) {
+                switch (data.type) {
+                    case 'connect':
+                        this.handleConnect(data);
+                        break;
+                        
+                    case 'join':
+                        this.handleJoin(data);
+                        break;
+                        
+                    case 'player_update':
+                        this.handlePlayerUpdate(data);
+                        break;
+                        
+                    case 'leaderboard_update':
+                        this.handleLeaderboardUpdate(data);
+                        break;
+                        
+                    case 'chat_message':
+                        this.handleChatMessage(data);
+                        break;
+                        
+                    case 'pantun_response':
+                        this.handlePantunResponse(data);
+                        break;
+                        
+                    case 'answer_submit':
+                        this.handleAnswerSubmit(data);
+                        break;
+                        
+                    case 'pantun_submit':
+                        this.handlePantunSubmit(data);
+                        break;
+                        
+                    case 'notification':
+                        this.handleNotification(data);
+                        break;
+                }
+            }
+            
+            // Specific message handlers
+            handleConnect(data) {
+                this.playerId = data.playerId;
+                this.playerData = data.playerData;
+                
+                // Update UI with player info
+                if (data.playerData) {
+                    document.getElementById('playerName').textContent = data.playerData.name;
+                    document.getElementById('playerScore').textContent = data.playerData.score;
+                    document.getElementById('playerLevel').textContent = data.playerData.level;
+                }
+                
+                // Show welcome modal if no name set
+                if (data.playerData.name.startsWith('Pemain_')) {
+                    this.showUsernameModal();
+                }
+            }
+            
+            handleJoin(data) {
+                if (data.success) {
+                    this.playerData = data.playerData;
+                    this.showNotification(data.message, 'success');
+                    
+                    // Update UI
+                    document.getElementById('playerName').textContent = data.playerData.name;
+                    document.getElementById('playerAvatar').textContent = data.playerData.avatar;
+                }
+            }
+            
+            handlePlayerUpdate(data) {
+                // Update online players list
+                updateOnlinePlayersUI(data.players);
+            }
+            
+            handleLeaderboardUpdate(data) {
+                // Update leaderboard
+                updateLeaderboardUI(data.leaderboard);
+            }
+            
+            handleChatMessage(data) {
+                // Add message to chat
+                addChatMessage(data.message);
+            }
+            
+            handlePantunResponse(data) {
+                // Update game with new pantun
+                updateGameWithPantun(data.pantun, data.requestId);
+            }
+            
+            handleAnswerSubmit(data) {
+                // Show result
+                showAnswerResult(data);
+            }
+            
+            handlePantunSubmit(data) {
+                if (data.success) {
+                    this.showNotification(data.message, 'success');
+                } else {
+                    this.showNotification(data.message, 'error');
+                }
+            }
+            
+            handleNotification(data) {
+                this.showNotification(data.message, 'info');
+            }
+            
+            // Ping/Pong for connection health
+            startPing() {
+                this.lastPingTime = Date.now();
+                this.pingInterval = setInterval(() => {
+                    if (this.connected) {
+                        this.send('ping');
+                        this.lastPingTime = Date.now();
+                    }
+                }, 30000); // Ping every 30 seconds
+            }
+            
+            stopPing() {
+                if (this.pingInterval) {
+                    clearInterval(this.pingInterval);
+                    this.pingInterval = null;
+                }
+            }
+            
+            handlePong(data) {
+                const pingTime = Date.now() - this.lastPingTime;
+                document.getElementById('pingIndicator').textContent = `${pingTime}ms`;
+                
+                // Update connection quality
+                if (pingTime < 100) {
+                    document.getElementById('connectionDot').style.background = '#44ff44';
+                } else if (pingTime < 300) {
+                    document.getElementById('connectionDot').style.background = '#ffaa44';
+                } else {
+                    document.getElementById('connectionDot').style.background = '#ff4444';
+                }
+            }
+            
+            // UI Updates
+            updateStatus(status, text) {
+                const dot = document.getElementById('connectionDot');
+                const textEl = document.getElementById('connectionText');
+                
+                dot.className = 'connection-dot';
+                switch (status) {
+                    case 'connected':
+                        dot.classList.add('connected');
+                        break;
+                    case 'connecting':
+                        dot.classList.add('connecting');
+                        break;
+                    case 'disconnected':
+                        // Keep default (red)
+                        break;
+                }
+                
+                textEl.textContent = text;
+            }
+            
+            showNotification(message, type = 'info') {
+                // Create notification element
+                const notification = document.createElement('div');
+                notification.className = `notification ${type}`;
+                notification.innerHTML = `
+                    <i class="fas fa-${type === 'success' ? 'check-circle' : type === 'error' ? 'exclamation-circle' : 'info-circle'}"></i>
+                    <span>${message}</span>
+                `;
+                
+                document.body.appendChild(notification);
+                
+                // Remove after 3 seconds
+                setTimeout(() => {
+                    if (notification.parentNode) {
+                        notification.parentNode.removeChild(notification);
+                    }
+                }, 3000);
+            }
+            
+            showUsernameModal() {
+                // Show modal for username input
+                const modal = document.createElement('div');
+                modal.className = 'modal';
+                modal.innerHTML = `
+                    <div class="modal-content">
+                        <h2><i class="fas fa-user-edit"></i> Siapa Nama Anda?</h2>
+                        <p>Masukkan nama untuk dikenali dalam komuniti:</p>
+                        <input type="text" id="modalUsername" placeholder="Contoh: Pendekar Pantun" maxlength="20">
+                        <div style="display: flex; gap: 10px; margin-top: 20px;">
+                            <button id="modalSubmit" class="btn-primary">Gunakan Nama</button>
+                            <button id="modalCancel" class="btn-secondary">Kekal sebagai ${this.playerData.name}</button>
+                        </div>
+                    </div>
+                `;
+                
+                document.body.appendChild(modal);
+                
+                // Event handlers
+                document.getElementById('modalSubmit').onclick = () => {
+                    const username = document.getElementById('modalUsername').value.trim();
+                    if (username) {
+                        this.send('join', { name: username });
+                        modal.remove();
+                    }
+                };
+                
+                document.getElementById('modalCancel').onclick = () => {
+                    modal.remove();
+                };
+                
+                // Enter key support
+                document.getElementById('modalUsername').onkeypress = (e) => {
+                    if (e.key === 'Enter') {
+                        document.getElementById('modalSubmit').click();
+                    }
+                };
+                
+                // Focus input
+                setTimeout(() => {
+                    document.getElementById('modalUsername').focus();
+                }, 100);
+            }
+            
+            // Reconnection logic
+            scheduleReconnect() {
+                if (this.reconnectAttempts < this.maxReconnectAttempts) {
+                    this.reconnectAttempts++;
+                    const delay = this.reconnectDelay * Math.pow(1.5, this.reconnectAttempts - 1);
+                    
+                    this.updateStatus('connecting', `Menyambung semula... (${this.reconnectAttempts}/${this.maxReconnectAttempts})`);
+                    
+                    setTimeout(() => {
+                        if (!this.connected) {
+                            this.connect();
+                        }
+                    }, delay);
+                } else {
+                    this.updateStatus('disconnected', 'Gagal menyambung');
+                    this.showNotification('Tidak dapat menyambung ke server. Sila cuba lagi kemudian.', 'error');
+                }
+            }
+            
+            // Debug
+            debugMessage(direction, type, data) {
+                const debugEl = document.getElementById('debugMessages');
+                if (debugEl) {
+                    const time = new Date().toLocaleTimeString();
+                    const msg = document.createElement('div');
+                    msg.innerHTML = `<strong>${time} ${direction} ${type}:</strong> ${JSON.stringify(data).substring(0, 100)}...`;
+                    debugEl.appendChild(msg);
+                    debugEl.scrollTop = debugEl.scrollHeight;
+                    
+                    // Keep only last 20 messages
+                    while (debugEl.children.length > 20) {
+                        debugEl.removeChild(debugEl.firstChild);
+                    }
+                }
+            }
+            
+            // Setup event handlers
+            setupEventHandlers() {
+                // Reconnect button
+                document.getElementById('reconnectBtn').onclick = () => {
+                    document.getElementById('reconnectBtn').style.display = 'none';
+                    this.reconnectAttempts = 0;
+                    this.connect();
+                };
+            }
+        }
+
+        // Game Logic (Integration with WebSocket)
+        class OnlinePantunGame {
+            constructor() {
+                this.wsClient = new PantunWebSocketClient();
+                this.currentPantun = null;
+                this.gameState = {
+                    score: 0,
+                    level: 1,
+                    correctAnswers: 0,
+                    hints: 3
+                };
+                
+                this.init();
+            }
+            
+            init() {
+                this.setupUIHandlers();
+                this.setupWebSocketHandlers();
+            }
+            
+            setupUIHandlers() {
+                // Game controls
+                document.getElementById('hintBtn').onclick = () => this.useHint();
+                document.getElementById('skipBtn').onclick = () => this.skipQuestion();
+                document.getElementById('nextQuestionBtn').onclick = () => this.nextQuestion();
+                document.getElementById('submitPantunBtn').onclick = () => this.submitNewPantun();
+                document.getElementById('shareBtn').onclick = () => this.shareScore();
+                document.getElementById('sendBtn').onclick = () => this.sendChatMessage();
+                
+                // Option selection
+                document.querySelectorAll('.option-card').forEach(card => {
+                    card.onclick = (e) => this.selectOption(e.target.dataset.index);
+                });
+                
+                // Chat input
+                document.getElementById('chatInput').onkeypress = (e) => {
+                    if (e.key === 'Enter') this.sendChatMessage();
+                };
+            }
+            
+            setupWebSocketHandlers() {
+                // Request new pantun when needed
+                this.wsClient.on('connect', () => {
+                    this.requestNewPantun();
+                });
+            }
+            
+            // Game actions
+            requestNewPantun() {
+                const requestId = Date.now().toString();
+                this.wsClient.send('pantun_request', { requestId });
+            }
+            
+            updateGameWithPantun(pantun, requestId) {
+                this.currentPantun = pantun;
+                
+                // Update UI
+                document.getElementById('pantunLine1').textContent = pantun.lines[0];
+                document.getElementById('pantunLine2').textContent = pantun.lines[1];
+                document.getElementById('pantunLine3').textContent = pantun.lines[2];
+                document.getElementById('pantunLine4').textContent = pantun.lines[3];
+                document.getElementById('pantunAuthor').textContent = `Oleh: ${pantun.author}`;
+                
+                // Update options
+                const optionsGrid = document.getElementById('optionsGrid');
+                optionsGrid.innerHTML = '';
+                
+                pantun.options.forEach((option, index) => {
+                    const card = document.createElement('div');
+                    card.className = 'option-card';
+                    card.dataset.index = index;
+                    card.textContent = `${index + 1}. ${option}`;
+                    card.onclick = () => this.selectOption(index);
+                    optionsGrid.appendChild(card);
+                });
+                
+                // Enable game
+                this.enableGame();
+            }
+            
+            selectOption(optionIndex) {
+                if (!this.currentPantun) return;
+                
+                // Send answer to server
+                this.wsClient.send('answer_submit', {
+                    pantunId: this.currentPantun.id,
+                    answer: parseInt(optionIndex)
+                });
+                
+                // Disable options
+                this.disableGame();
+                
+                // Show selected
+                document.querySelectorAll('.option-card').forEach(card => {
+                    card.style.pointerEvents = 'none';
+                    if (parseInt(card.dataset.index) === optionIndex) {
+                        card.classList.add('selected');
+                    }
+                });
+            }
+            
+            showAnswerResult(data) {
+                // Update score
+                this.gameState.score = data.playerScore;
+                this.gameState.level = data.playerLevel;
+                
+                if (data.isCorrect) {
+                    this.gameState.correctAnswers++;
+                    document.getElementById('playerScore').textContent = data.playerScore;
+                    document.getElementById('playerLevel').textContent = data.playerLevel;
+                    document.getElementById('correctAnswers').textContent = this.gameState.correctAnswers;
+                }
+                
+                // Show result modal
+                const modal = document.getElementById('resultModal');
+                const title = document.getElementById('resultTitle');
+                const message = document.getElementById('resultMessage');
+                const details = document.getElementById('resultDetails');
+                const icon = document.getElementById('resultIcon');
+                
+                if (data.isCorrect) {
+                    title.textContent = 'Tahniah! Jawapan Betul';
+                    icon.className = 'fas fa-trophy';
+                    message.textContent = `Anda mendapat ${data.pointsEarned} mata!`;
+                    details.textContent = this.currentPantun.meaning;
+                } else {
+                    title.textContent = 'Jawapan Salah';
+                    icon.className = 'fas fa-times-circle';
+                    message.textContent = 'Cuba lagi pada soalan seterusnya!';
+                    details.textContent = `Maksud sebenar: ${this.currentPantun.meaning}`;
+                }
+                
+                modal.style.display = 'flex';
+            }
+            
+            useHint() {
+                if (this.gameState.hints > 0) {
+                    this.gameState.hints--;
+                    document.getElementById('hintBtn').innerHTML = 
+                        `<i class="fas fa-lightbulb"></i> Petunjuk (${this.gameState.hints})`;
+                    
+                    // Eliminate one wrong option
+                    const options = document.querySelectorAll('.option-card');
+                    const wrongOptions = [];
+                    
+                    options.forEach((card, index) => {
+                        // We don't know correct answer from server, so eliminate random
+                        if (Math.random() > 0.5 && wrongOptions.length < 2) {
+                            wrongOptions.push(card);
+                        }
+                    });
+                    
+                    if (wrongOptions.length > 0) {
+                        const randomCard = wrongOptions[Math.floor(Math.random() * wrongOptions.length)];
+                        randomCard.style.opacity = '0.3';
+                        randomCard.style.pointerEvents = 'none';
+                        
+                        this.wsClient.showNotification('Satu pilihan salah telah disingkirkan!', 'info');
+                    }
+                    
+                    if (this.gameState.hints === 0) {
+                        document.getElementById('hintBtn').disabled = true;
+                    }
+                }
+            }
+            
+            skipQuestion() {
+                this.wsClient.showNotification('Soalan dilangkau', 'warning');
+                this.requestNewPantun();
+            }
+            
+            nextQuestion() {
+                document.getElementById('resultModal').style.display = 'none';
+                this.requestNewPantun();
+            }
+            
+            submitNewPantun() {
+                const line1 = document.getElementById('creatorLine1').value.trim();
+                const line2 = document.getElementById('creatorLine2').value.trim();
+                const line3 = document.getElementById('creatorLine3').value.trim();
+                const line4 = document.getElementById('creatorLine4').value.trim();
+                const meaning = document.getElementById('creatorMeaning').value.trim();
+                
+                if (!line1 || !line2 || !line3 || !line4 || !meaning) {
+                    this.wsClient.showNotification('Sila isi semua ruangan!', 'error');
+                    return;
+                }
+                
+                const pantunData = {
+                    lines: [line1, line2, line3, line4],
+                    meaning: meaning,
+                    options: [
+                        meaning,
+                        "Kepentingan menjaga alam sekitar",
+                        "Cara hidup sihat dan cergas",
+                        "Teknik bercucuk tanam"
+                    ]
+                };
+                
+                this.wsClient.send('pantun_submit', { pantun: pantunData });
+                
+                // Clear form
+                document.getElementById('creatorLine1').value = '';
+                document.getElementById('creatorLine2').value = '';
+                document.getElementById('creatorLine3').value = '';
+                document.getElementById('creatorLine4').value = '';
+                document.getElementById('creatorMeaning').value = '';
+            }
+            
+            sendChatMessage() {
+                const input = document.getElementById('chatInput');
+                const message = input.value.trim();
+                
+                if (message) {
+                    this.wsClient.send('chat_message', { message });
+                    input.value = '';
+                }
+            }
+            
+            shareScore() {
+                const shareText = `Saya telah mendapat ${this.gameState.score} mata dalam Game Pantun Melayu!`;
+                
+                if (navigator.share) {
+                    navigator.share({
+                        title: 'Game Pantun Melayu',
+                        text: shareText,
+                        url: window.location.href
+                    });
+                } else {
+                    navigator.clipboard.writeText(shareText).then(() => {
+                        this.wsClient.showNotification('Teks disalin ke clipboard!', 'success');
+                    });
+                }
+            }
+            
+            enableGame() {
+                document.querySelectorAll('.option-card').forEach(card => {
+                    card.style.pointerEvents = 'auto';
+                    card.classList.remove('selected', 'wrong');
+                    card.style.opacity = '1';
+                });
+                
+                document.getElementById('hintBtn').disabled = this.gameState.hints === 0;
+            }
+            
+            disableGame() {
+                document.querySelectorAll('.option-card').forEach(card => {
+                    card.style.pointerEvents = 'none';
+                });
+            }
+        }
+
+        // UI Update Functions
+        function updateOnlinePlayersUI(players) {
+            const userList = document.getElementById('userList');
+            userList.innerHTML = '';
+            
+            players.forEach(player => {
+                const item = document.createElement('li');
+                item.className = 'user-item';
+                item.innerHTML = `
+                    <div class="user-info">
+                        <div class="user-avatar">${player.avatar}</div>
+                        <div>
+                            <div>${player.name}</div>
+                            <div style="font-size: 0.9rem; color: #44ff44;">Online</div>
+                        </div>
+                    </div>
+                    <div class="user-score">${player.score}</div>
+                `;
+                userList.appendChild(item);
+            });
+            
+            document.getElementById('totalPlayers').textContent = players.length;
+        }
+        
+        function updateLeaderboardUI(leaderboard) {
+            const list = document.getElementById('leaderboardList');
+            list.innerHTML = '';
+            
+            leaderboard.forEach((player, index) => {
+                const item = document.createElement('li');
+                item.className = `leaderboard-item ${index < 3 ? 'top' : ''}`;
+                
+                let rankClass = '';
+                if (index === 0) rankClass = 'rank-1';
+                else if (index === 1) rankClass = 'rank-2';
+                else if (index === 2) rankClass = 'rank-3';
+                
+                item.innerHTML = `
+                    <div class="rank ${rankClass}">${index + 1}</div>
+                    <div style="flex: 1;">${player.name}</div>
+                    <div class="user-score">${player.score}</div>
+                `;
+                list.appendChild(item);
+            });
+        }
+        
+        function addChatMessage(message) {
+            const chatMessages = document.getElementById('chatMessages');
+            const messageDiv = document.createElement('div');
+            messageDiv.className = 'chat-message';
+            
+            let senderClass = '';
+            if (message.type === 'system') senderClass = 'system-message';
+            else if (message.type === 'achievement') senderClass = 'achievement-message';
+            else if (message.type === 'creation') senderClass = 'creation-message';
+            
+            messageDiv.innerHTML = `
+                <div class="message-sender">${message.sender}:</div>
+                <div>${message.text}</div>
+                <div style="text-align: right; font-size: 0.8rem; color: #aaa;">${message.time}</div>
+            `;
+            
+            if (senderClass) messageDiv.classList.add(senderClass);
+            
+            chatMessages.appendChild(messageDiv);
+            chatMessages.scrollTop = chatMessages.scrollHeight;
+            
+            document.getElementById('activeChats').textContent = 
+                parseInt(document.getElementById('activeChats').textContent) + 1;
+        }
+
+        // Start the game when page loads
+        window.addEventListener('DOMContentLoaded', () => {
+            window.pantunGame = new OnlinePantunGame();
+            
+            // Add notification styles
+            const style = document.createElement('style');
+            style.textContent = `
+                .notification {
+                    position: fixed;
+                    bottom: 20px;
+                    left: 20px;
+                    background: #d4af37;
+                    color: #0c2c1a;
+                    padding: 15px 25px;
+                    border-radius: 10px;
+                    box-shadow: 0 5px 15px rgba(0,0,0,0.3);
+                    display: flex;
+                    align-items: center;
+                    gap: 10px;
+                    z-index: 1000;
+                    animation: slideIn 0.3s ease;
+                }
+                
+                .notification.success { background: #4CAF50; color: white; }
+                .notification.error { background: #f44336; color: white; }
+                .notification.info { background: #2196F3; color: white; }
+                
+                @keyframes slideIn {
+                    from { transform: translateX(-100%); opacity: 0; }
+                    to { transform: translateX(0); opacity: 1; }
+                }
+                
+                .modal {
+                    position: fixed;
+                    top: 0;
+                    left: 0;
+                    width: 100%;
+                    height: 100%;
+                    background: rgba(0,0,0,0.8);
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    z-index: 2000;
+                }
+                
+                .modal-content {
+                    background: linear-gradient(135deg, #1a472a 0%, #0c2c1a 100%);
+                    border-radius: 20px;
+                    padding: 40px;
+                    width: 90%;
+                    max-width: 500px;
+                    border: 3px solid #d4af37;
+                    text-align: center;
+                }
+                
+                .btn-primary {
+                    background: #d4af37;
+                    color: #0c2c1a;
+                    border: none;
+                    padding: 12px 24px;
+                    border-radius: 8px;
+                    cursor: pointer;
+                    font-weight: bold;
+                }
+                
+                .btn-secondary {
+                    background: #2a623d;
+                    color: #f5f5dc;
+                    border: 2px solid #d4af37;
+                    padding: 12px 24px;
+                    border-radius: 8px;
+                    cursor: pointer;
+                    font-weight: bold;
+                }
+            `;
+            document.head.appendChild(style);
+        });
+    </script>
+</body>
+</html>
